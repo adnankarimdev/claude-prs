@@ -1,0 +1,5 @@
+{
+  "name": "claude-prs",
+  "owner": { "name": "adnankarimdev" },
+  "plugins": [{ "name": "prs", "source": "./" }]
+}
