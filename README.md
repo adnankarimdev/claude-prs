@@ -29,9 +29,10 @@ Optional settings, offered at install and in `/config`:
 
 ## What it shows
 
-- **Your move**: reviews requested from you or your team, and your own PRs with requested changes, failing checks, merge conflicts, or approval to merge.
-- **Waiting on others**: your PRs waiting for review or with checks running.
-- **Drafts**: your draft PRs.
+- **Needs your review**: PRs where you, or a GitHub team you are in, are a requested reviewer. Requests to you by name come first.
+- **Your PRs, your move**: your own PRs with requested changes, failing checks, merge conflicts, or approval to merge.
+- **Your PRs, waiting on others**: waiting for review or with checks running.
+- **Your drafts**: your draft PRs.
 
 It checks every 5 minutes while a session is open and puts a count in the status line. Requests to your team are listed but raise no alert. Each list holds up to 50 PRs.
 

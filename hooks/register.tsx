@@ -12,10 +12,13 @@ const TOP: Place = { page: 0, openId: null, focusId: null, details: null }
 const board = atom({ plugin: 'prs', key: 'board' } as const, EMPTY, { shape: 'board-1' })
 const place = atom({ plugin: 'prs', key: 'place' } as const, TOP, { shape: 'place-2' })
 
+const needsYou = (pr: { group: Group }) => pr.group === 'review' || pr.group === 'you'
+
 const HEADING: Record<Group, string> = {
-  you: 'YOUR MOVE',
-  waiting: 'WAITING ON OTHERS',
-  draft: 'DRAFTS',
+  review: 'NEEDS YOUR REVIEW',
+  you: 'YOUR PRS, YOUR MOVE',
+  waiting: 'YOUR PRS, WAITING ON OTHERS',
+  draft: 'YOUR DRAFTS',
 }
 
 /** Runs slow work outside the key press, which must answer within 10 s. */
@@ -75,7 +78,7 @@ async function refresh($: EngineInterface, { host, filter }: Config) {
     more: total > got ? `showing ${got} of ${total}` : '',
   }))
 
-  const count = prs.filter(pr => pr.group === 'you').length
+  const count = prs.filter(needsYou).length
   $.ui.status(count > 0 ? `PRs: ${count} need you` : undefined)
 
   const news = before.isLoaded ? fresh(before.prs, prs) : []
@@ -83,7 +86,7 @@ async function refresh($: EngineInterface, { host, filter }: Config) {
   if (!first) return
   $.ui.toast(
     news.length === 1
-      ? `${first.repo}#${first.number} ${first.reason}: ${first.title.slice(0, 80)}  (/prs)`
+      ? `${first.repo}#${first.number} ${first.alert}: ${first.title.slice(0, 80)}  (/prs)`
       : `${news.length} PRs now need you  (/prs)`,
     { timeoutMs: 10_000 },
   )
@@ -143,7 +146,7 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'prs' }, async $ => {
     await update($, place, () => TOP)
-    await $.ui.open({ id: PANE, title: 'Pull requests', focus: true, closeOnEscape: true, rows: 26 })
+    await $.ui.open({ id: PANE, title: 'Pull requests', focus: true, closeOnEscape: true, rows: 30 })
     later($, () => refresh($, config))
 
     return { text: 'Pull requests opened.', isTextDisplayOnly: true }
@@ -176,7 +179,9 @@ export const register: Register = (on, options) => {
           <Text dimColor wrap="truncate-end">
             {`${pr.repo}#${pr.number} by ${pr.author}, last touched ${age(pr.updatedAt, now)} ago`}
           </Text>
-          <Text color={pr.group === 'you' ? 'warning' : 'subtle'}>{pr.reason}</Text>
+          <Text color={needsYou(pr) ? 'warning' : 'subtle'}>
+            {pr.group === 'review' ? `review requested from ${pr.reason}` : pr.reason}
+          </Text>
           <Box marginTop={1} flexDirection="column">
             {!d && <Text dimColor>Loading details...</Text>}
             {d && <Text>{d.size}</Text>}
@@ -198,7 +203,7 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const size = Math.max(3, rows - 10)
+    const size = Math.max(3, rows - 12)
     const pages = Math.max(1, Math.ceil(b.prs.length / size))
     const page = Math.min(p.page, pages - 1)
     const shown = b.prs.slice(page * size, (page + 1) * size)
@@ -214,13 +219,13 @@ export const register: Register = (on, options) => {
         </Text>
         {b.error !== '' && <Text color="error" maxLines={3}>{b.error}</Text>}
         {b.isLoaded && b.prs.length === 0 && <Text dimColor>No open pull requests need tracking.</Text>}
-        {(['you', 'waiting', 'draft'] as const).map(group => {
+        {(['review', 'you', 'waiting', 'draft'] as const).map(group => {
           const some = shown.filter(one => one.group === group)
           if (some.length === 0) return null
           const all = b.prs.filter(one => one.group === group).length
           return (
             <Box key={`group-${group}`} marginTop={1} flexDirection="column">
-              <Text bold color={group === 'you' ? 'warning' : 'subtle'}>{`${HEADING[group]} (${all})`}</Text>
+              <Text bold color={needsYou({ group }) ? 'warning' : 'subtle'}>{`${HEADING[group]} (${all})`}</Text>
               {some.map(one => {
                 const tail = `  ${one.reason}`
                 const name = `${one.repo.split('/').pop() ?? one.repo}#${one.number}`

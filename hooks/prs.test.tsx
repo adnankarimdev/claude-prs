@@ -49,6 +49,27 @@ test('puts the longest untouched first and drops control characters', () => {
   expect(clean('a\u001b[31m\u202eb\nc')).toBe('a[31mb c')
 })
 
+test('reviews get their own section, asked by name before by team', async ($, on) => {
+  const clock = mock.clock(on)
+  const sam = { login: 'sam' }
+  const data = lists(
+    [raw('mine', { checks: 'FAILURE' })],
+    [raw('team', { author: sam }), raw('named', { author: sam, updatedAt: '2026-12-09T00:00:00Z' })],
+    ['named'],
+  )
+  expect(toPrs(data).map(pr => pr.id).join()).toBe('named,team,mine')
+  on('command.register', () => ({ value: { command: 'prs' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('process.run', () => out(data))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1)
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: /NEEDS YOUR REVIEW \(2\)/ })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /your team, by sam/ })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
 test('alerts on a change, shows details, and hands over the link alone', async ($, on) => {
   const clock = mock.clock(on)
   const toasts: string[] = []
@@ -86,7 +107,7 @@ test('alerts on a change, shows details, and hands over the link alone', async (
   expect(toasts[0]).toMatch(/acme\/app#1 checks failing/)
 
   const ui = await $.ui.mount(PANE)
-  expect((await ui.find({ type: 'Text', text: /YOUR MOVE \(1\)/ })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /YOUR PRS, YOUR MOVE \(1\)/ })) !== undefined).toBe(true)
   await ui.press({ key: 'pr-1' })
   await clock.advance(1)
   expect(opened.join()).toBe('https://github.com/acme/app/pull/1')

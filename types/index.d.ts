@@ -1,4 +1,4 @@
-export type Group = 'you' | 'waiting' | 'draft'
+export type Group = 'review' | 'you' | 'waiting' | 'draft'
 
 export type Pr = {
   id: string

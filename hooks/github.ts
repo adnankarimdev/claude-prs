@@ -107,7 +107,7 @@ export function judge(pr: RawPr): { group: Group; reason: string } {
   return { group: 'waiting', reason: isRunning ? 'checks running' : 'waiting for review' }
 }
 
-const RANK: Record<Group, number> = { you: 0, waiting: 1, draft: 2 }
+const RANK: Record<Group, number> = { review: 0, you: 1, waiting: 2, draft: 3 }
 
 export function toPrs(raw: RawList): Pr[] {
   const direct = new Set((raw.direct?.nodes ?? []).map(one => one?.id))
@@ -125,18 +125,25 @@ export function toPrs(raw: RawList): Pr[] {
   })
   const review = list(raw.review).map(pr =>
     direct.has(pr.id)
-      ? shape(pr, 'you', 'review requested', 'review requested')
-      : shape(pr, 'you', 'your team was asked to review', ''),
+      ? shape(pr, 'review', `you, by ${clean(pr.author?.login ?? 'ghost')}`, 'review requested')
+      : shape(pr, 'review', `your team, by ${clean(pr.author?.login ?? 'ghost')}`, ''),
   )
   const mine = list(raw.mine).map(pr => {
     const { group, reason } = judge(pr)
     return shape(pr, group, reason, group === 'you' ? reason : '')
   })
   const seen = new Set<string>()
-  // The longest untouched come first: those are the ones that get lost.
+  // Reviews asked of the person by name lead their team's. Then the longest
+  // untouched come first: those are the ones that get lost.
+  const isTeam = (pr: Pr) => Number(pr.group === 'review' && pr.alert === '')
   return [...review, ...mine]
     .filter(pr => !seen.has(pr.id) && seen.add(pr.id))
-    .sort((a, b) => RANK[a.group] - RANK[b.group] || a.updatedAt.localeCompare(b.updatedAt))
+    .sort(
+      (a, b) =>
+        RANK[a.group] - RANK[b.group] ||
+        isTeam(a) - isTeam(b) ||
+        a.updatedAt.localeCompare(b.updatedAt),
+    )
 }
 
 /** PRs that newly need the person, or need them for a new reason. */
