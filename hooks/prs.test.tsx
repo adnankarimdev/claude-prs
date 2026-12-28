@@ -51,6 +51,7 @@ test('puts the longest untouched first and drops control characters', () => {
 
 test('reviews get their own section, asked by name before by team', async ($, on) => {
   const clock = mock.clock(on)
+  mock.store(on)
   const sam = { login: 'sam' }
   const data = lists(
     [raw('mine', { checks: 'FAILURE' })],
@@ -72,6 +73,7 @@ test('reviews get their own section, asked by name before by team', async ($, on
 
 test('alerts on a change, shows details, and hands over the link alone', async ($, on) => {
   const clock = mock.clock(on)
+  mock.store(on)
   const toasts: string[] = []
   const filled: string[] = []
   const opened: string[] = []
@@ -123,6 +125,7 @@ test('alerts on a change, shows details, and hands over the link alone', async (
 
 test('a failed refresh says why and keeps the list', async ($, on) => {
   const clock = mock.clock(on)
+  mock.store(on)
   let isDown = false
   on('command.register', () => ({ value: { command: 'prs' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -135,5 +138,53 @@ test('a failed refresh says why and keeps the list', async ($, on) => {
   const ui = await $.ui.mount(PANE)
   expect((await ui.find({ type: 'Text', text: /gh auth login/ })) !== undefined).toBe(true)
   expect((await ui.find({ key: 'pr-1' })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('watches people by name, in a section that raises no alert', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { watched: ['old-friend'] })
+  const toasts: string[] = []
+  const searched: string[] = []
+  const sam = { login: 'sam' }
+  on('command.register', () => ({ value: { command: 'prs' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => { toasts.push(String(e.text)); return { value: undefined } })
+  on('process.run', (_, e) => {
+    const user = e.argv.find(arg => arg.startsWith('users/'))
+    if (user) return user === 'users/sam' ? out({}) : out(null, 1, 'gh: Not Found (HTTP 404)')
+    const people = e.argv.filter(arg => /^w\d+=/.test(arg))
+    if (people.length === 0) return out(lists([raw('mine')]))
+    searched.splice(0, searched.length, ...people)
+    return out({
+      w0: { nodes: [] },
+      w1: { nodes: people[1] ? [raw('a', { author: sam }), raw('b', { author: sam, updatedAt: '2026-12-09T00:00:00Z' }), raw('mine')] : [] },
+    })
+  })
+  const say = async (args: string) =>
+    (await $.command.run({
+      command: 'prs', args, origin: { kind: 'human' },
+      presentation: { isFullscreen: false, columns: 100 },
+    } as never)).text
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1)
+
+  expect(await say('watch @sam Old-Friend nobody-here a/b')).toBe(
+    'Watching sam.\nAlready watching Old-Friend.\nGitHub has no user called nobody-here.\n"a/b" is not a GitHub username.',
+  )
+  await clock.advance(1)
+  expect(searched[1]).toMatch(/author:sam$/)
+  expect(await say('watch')).toBe('Watching: old-friend, sam')
+  expect(toasts.length).toBe(0)
+
+  const ui = await $.ui.mount(PANE)
+  // The person's own PR is not listed twice.
+  expect((await ui.find({ type: 'Text', text: /WATCHING \(2\)/ })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /by sam, waiting for review/ })) !== undefined).toBe(true)
+
+  expect(await say('unwatch SAM')).toBe('Stopped watching SAM.')
+  await clock.advance(1)
+  expect(await ui.find({ type: 'Text', text: /WATCHING/ })).toBe(undefined)
   await ui.unmount()
 })

@@ -1,16 +1,18 @@
 import type { Details, Group, Pr } from '../types'
 
-export const LIST = `query($mine:String!,$review:String!,$direct:String!){
-  mine:search(query:$mine,type:ISSUE,first:50){issueCount nodes{...F}}
-  review:search(query:$review,type:ISSUE,first:50){issueCount nodes{...F}}
-  direct:search(query:$direct,type:ISSUE,first:50){nodes{...on PullRequest{id}}}
-}
-fragment F on PullRequest{
+const FIELDS = `fragment F on PullRequest{
   id number title url isDraft updatedAt mergeable reviewDecision
   author{login} repository{nameWithOwner}
   latestOpinionatedReviews(first:20){nodes{state}}
   commits(last:1){nodes{commit{statusCheckRollup{state}}}}
 }`
+
+export const LIST = `query($mine:String!,$review:String!,$direct:String!){
+  mine:search(query:$mine,type:ISSUE,first:50){issueCount nodes{...F}}
+  review:search(query:$review,type:ISSUE,first:50){issueCount nodes{...F}}
+  direct:search(query:$direct,type:ISSUE,first:50){nodes{...on PullRequest{id}}}
+}
+${FIELDS}`
 
 export const DETAILS = `query($id:ID!){node(id:$id){...on PullRequest{
   additions deletions changedFiles
@@ -73,11 +75,38 @@ export const clean = (text: string) =>
 export function searches(filter: string) {
   const base = `is:pr is:open archived:false sort:updated-desc ${filter}`.trim()
   return {
+    base,
     mine: `${base} author:@me`,
     review: `${base} draft:false review-requested:@me`,
     direct: `${base} draft:false user-review-requested:@me`,
   }
 }
+
+export const MAX_WATCHED = 25
+
+/** A GitHub username, with or without its @; null for anything else. */
+export function toLogin(text: string): string | null {
+  const login = text.replace(/^@/, '')
+  return /^[a-z\d][a-z\d_-]{0,99}$/i.test(login) ? login : null
+}
+
+/** One search per person, so a busy one cannot crowd out the rest. */
+export function watchQuery(logins: readonly string[], filter: string) {
+  const names = logins.map((_, i) => `w${i}`)
+  const query = `query(${names.map(name => `$${name}:String!`).join(',')}){
+  ${names.map(name => `${name}:search(query:$${name},type:ISSUE,first:20){nodes{...F}}`).join('\n  ')}
+}
+${FIELDS}`
+  const { base } = searches(filter)
+  return {
+    query,
+    variables: Object.fromEntries(logins.map((login, i) => [`w${i}`, `${base} author:${login}`])),
+  }
+}
+
+export type RawWatched = Record<string, Nodes<RawPr>>
+
+export const toWatched = (raw: RawWatched): RawPr[] => Object.values(raw).flatMap(one => list(one))
 
 /** Whose move it is on a PR of the person's own. */
 export function judge(pr: RawPr): { group: Group; reason: string } {
@@ -107,9 +136,9 @@ export function judge(pr: RawPr): { group: Group; reason: string } {
   return { group: 'waiting', reason: isRunning ? 'checks running' : 'waiting for review' }
 }
 
-const RANK: Record<Group, number> = { review: 0, you: 1, waiting: 2, draft: 3 }
+const RANK: Record<Group, number> = { review: 0, you: 1, waiting: 2, watched: 3, draft: 4 }
 
-export function toPrs(raw: RawList): Pr[] {
+export function toPrs(raw: RawList, watched: readonly RawPr[] = []): Pr[] {
   const direct = new Set((raw.direct?.nodes ?? []).map(one => one?.id))
   const shape = (pr: RawPr, group: Group, reason: string, alert: string): Pr => ({
     id: pr.id,
@@ -132,17 +161,21 @@ export function toPrs(raw: RawList): Pr[] {
     const { group, reason } = judge(pr)
     return shape(pr, group, reason, group === 'you' ? reason : '')
   })
+  const others = watched.map(pr =>
+    shape(pr, 'watched', `by ${clean(pr.author?.login ?? 'ghost')}, ${judge(pr).reason}`, ''),
+  )
   const seen = new Set<string>()
   // Reviews asked of the person by name lead their team's. Then the longest
-  // untouched come first: those are the ones that get lost.
+  // untouched come first: those are the ones that get lost. Watched PRs are
+  // there for news, so the latest leads.
   const isTeam = (pr: Pr) => Number(pr.group === 'review' && pr.alert === '')
-  return [...review, ...mine]
+  return [...review, ...mine, ...others]
     .filter(pr => !seen.has(pr.id) && seen.add(pr.id))
     .sort(
       (a, b) =>
         RANK[a.group] - RANK[b.group] ||
         isTeam(a) - isTeam(b) ||
-        a.updatedAt.localeCompare(b.updatedAt),
+        a.updatedAt.localeCompare(b.updatedAt) * (a.group === 'watched' ? -1 : 1),
     )
 }
 

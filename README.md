@@ -32,9 +32,20 @@ Optional settings, offered at install and in `/config`:
 - **Needs your review**: PRs where you, or a GitHub team you are in, are a requested reviewer. Requests to you by name come first.
 - **Your PRs, your move**: your own PRs with requested changes, failing checks, merge conflicts, or approval to merge.
 - **Your PRs, waiting on others**: waiting for review or with checks running.
+- **Watching**: open PRs by people you choose, latest first. These raise no alert and are not in the count.
 - **Your drafts**: your draft PRs.
 
 It checks every 5 minutes while a session is open and puts a count in the status line. Requests to your team are listed but raise no alert. Each list holds up to 50 PRs.
+
+## Watch other people
+
+```
+/prs watch sam priya
+/prs unwatch sam
+/prs watch
+```
+
+Use GitHub usernames; the last line lists who you watch. The list is kept on your computer, across sessions. You see up to 20 PRs per person, for up to 25 people, in repositories you can access. Set the search filter to `org:acme` to leave out their work elsewhere.
 
 ## Keys
 

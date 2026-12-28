@@ -2,8 +2,10 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Board, Group, Place } from '../types'
-import { age, clean, DETAILS, fresh, LIST, searches, toDetails, toPrs } from './github'
-import type { RawDetails, RawList } from './github'
+import {
+  age, clean, DETAILS, fresh, LIST, MAX_WATCHED, searches, toDetails, toLogin, toPrs, toWatched, watchQuery,
+} from './github'
+import type { RawDetails, RawList, RawPr, RawWatched } from './github'
 
 const PANE = 'prs'
 const CHECK_MS = 5 * 60_000
@@ -18,6 +20,7 @@ const HEADING: Record<Group, string> = {
   review: 'NEEDS YOUR REVIEW',
   you: 'YOUR PRS, YOUR MOVE',
   waiting: 'YOUR PRS, WAITING ON OTHERS',
+  watched: 'WATCHING',
   draft: 'YOUR DRAFTS',
 }
 
@@ -57,9 +60,84 @@ async function graphql<T>(
 
 type Config = { host: string; filter: string }
 
-async function refresh($: EngineInterface, { host, filter }: Config) {
+/** The people watched, kept across sessions. */
+async function watchedLogins($: EngineInterface): Promise<string[]> {
+  const held = await $.store.get('watched')
+  return Array.isArray(held) ? held.filter((one): one is string => typeof one === 'string') : []
+}
+
+async function fetchWatched(
+  $: EngineInterface,
+  { host, filter }: Config,
+): Promise<{ data: RawPr[] } | { error: string }> {
+  const logins = await watchedLogins($)
+  if (logins.length === 0) return { data: [] }
+  const { query, variables } = watchQuery(logins, filter)
+  const answer = await graphql<RawWatched>($, host, query, variables)
+  return 'data' in answer ? { data: toWatched(answer.data) } : answer
+}
+
+/** Answers `/prs watch` and `/prs unwatch`. */
+async function editWatched(
+  $: EngineInterface,
+  { host }: Config,
+  verb: 'watch' | 'unwatch',
+  names: readonly string[],
+): Promise<string> {
+  const held = await watchedLogins($)
+  if (names.length === 0) {
+    return held.length > 0
+      ? `Watching: ${held.join(', ')}`
+      : 'Watching nobody yet. Add someone with /prs watch <github-name>.'
+  }
+  const isSame = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase()
+  const said: string[] = []
+  let next = held
+  for (const name of names) {
+    const login = toLogin(name)
+    if (!login) {
+      said.push(`"${clean(name).slice(0, 40)}" is not a GitHub username.`)
+    } else if (verb === 'unwatch') {
+      const kept = next.filter(one => !isSame(login)(one))
+      said.push(kept.length < next.length ? `Stopped watching ${login}.` : `You were not watching ${login}.`)
+      next = kept
+    } else if (next.some(isSame(login))) {
+      said.push(`Already watching ${login}.`)
+    } else if (next.length >= MAX_WATCHED) {
+      said.push(`Not added: ${login}. The limit is ${MAX_WATCHED} people.`)
+    } else {
+      const problem = await lookUp($, host, login)
+      said.push(problem ?? `Watching ${login}.`)
+      if (!problem) next = [...next, login]
+    }
+  }
+  await $.store.set('watched', next)
+  return said.join('\n')
+}
+
+/** Why a username cannot be watched, or null when GitHub knows it. */
+async function lookUp($: EngineInterface, host: string, login: string): Promise<string | null> {
+  try {
+    const ran = await $.process.run(
+      ['gh', 'api', ...(host ? ['--hostname', host] : []), `users/${login}`, '--jq', '.login'],
+      { timeoutMs: 20_000, env: { GH_PROMPT_DISABLED: '1' } },
+    )
+    if (ran.exitCode === 0) return null
+    return ran.stderr.includes('HTTP 404')
+      ? `GitHub has no user called ${login}.`
+      : `Could not check ${login}: ${clean(ran.stderr).slice(0, 200)}`
+  } catch {
+    return `Could not check ${login}: is the GitHub CLI (gh) installed?`
+  }
+}
+
+async function refresh($: EngineInterface, config: Config) {
   await update($, board, (b): Board => ({ ...b, isLoading: true }))
-  const answer = await graphql<RawList>($, host, LIST, searches(filter))
+  const { mine: own, review: asked, direct } = searches(config.filter)
+  const [answer, watched] = await Promise.all([
+    graphql<RawList>($, config.host, LIST, { mine: own, review: asked, direct }),
+    fetchWatched($, config),
+  ])
   if ('error' in answer || !answer.data.mine || !answer.data.review) {
     const error = 'error' in answer ? answer.error : 'GitHub sent only part of the list.'
     await update($, board, (b): Board => ({ ...b, isLoading: false, error }))
@@ -67,14 +145,23 @@ async function refresh($: EngineInterface, { host, filter }: Config) {
   }
   const { mine, review } = answer.data
   const before = await read($, board)
-  const prs = toPrs(answer.data)
+  const listed = toPrs(answer.data, 'data' in watched ? watched.data : [])
+  // Watched PRs that could not be fetched this time stay as they were.
+  const prs =
+    'data' in watched
+      ? listed
+      : [
+          ...listed.filter(pr => pr.group !== 'draft'),
+          ...before.prs.filter(pr => pr.group === 'watched' && !listed.some(one => one.id === pr.id)),
+          ...listed.filter(pr => pr.group === 'draft'),
+        ]
   const total = mine.issueCount + review.issueCount
   const got = mine.nodes.length + review.nodes.length
   await update($, board, (): Board => ({
     prs,
     isLoaded: true,
     isLoading: false,
-    error: '',
+    error: 'error' in watched ? `Could not refresh watched people: ${watched.error}` : '',
     more: total > got ? `showing ${got} of ${total}` : '',
   }))
 
@@ -136,7 +223,8 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'prs',
-      description: 'Your open pull requests, by whose move it is',
+      description: 'Your open pull requests, and those of people you watch',
+      argumentHint: '[watch|unwatch <github-name>...]',
     })
     $.clock.after(0, () => void refresh($, config))
     $.clock.every(CHECK_MS, () => void refresh($, config))
@@ -144,9 +232,21 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'prs' }, async $ => {
+  on('command.run', { command: 'prs' }, async ($, e) => {
+    const [verb, ...names] = e.args.split(/[\s,]+/).filter(Boolean)
+    if (verb === 'watch' || verb === 'unwatch') {
+      const text = await editWatched($, config, verb, names)
+      if (names.length > 0) later($, () => refresh($, config))
+      return { text, isTextDisplayOnly: true }
+    }
+    if (verb) {
+      return {
+        text: 'Use /prs, /prs watch <github-name>, or /prs unwatch <github-name>.',
+        isTextDisplayOnly: true,
+      }
+    }
     await update($, place, () => TOP)
-    await $.ui.open({ id: PANE, title: 'Pull requests', focus: true, closeOnEscape: true, rows: 30 })
+    await $.ui.open({ id: PANE, title: 'Pull requests', focus: true, closeOnEscape: true, rows: 32 })
     later($, () => refresh($, config))
 
     return { text: 'Pull requests opened.', isTextDisplayOnly: true }
@@ -203,7 +303,7 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const size = Math.max(3, rows - 12)
+    const size = Math.max(3, rows - 14)
     const pages = Math.max(1, Math.ceil(b.prs.length / size))
     const page = Math.min(p.page, pages - 1)
     const shown = b.prs.slice(page * size, (page + 1) * size)
@@ -219,7 +319,7 @@ export const register: Register = (on, options) => {
         </Text>
         {b.error !== '' && <Text color="error" maxLines={3}>{b.error}</Text>}
         {b.isLoaded && b.prs.length === 0 && <Text dimColor>No open pull requests need tracking.</Text>}
-        {(['review', 'you', 'waiting', 'draft'] as const).map(group => {
+        {(['review', 'you', 'waiting', 'watched', 'draft'] as const).map(group => {
           const some = shown.filter(one => one.group === group)
           if (some.length === 0) return null
           const all = b.prs.filter(one => one.group === group).length

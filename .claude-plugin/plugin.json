@@ -1,6 +1,6 @@
 {
   "name": "prs",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "See your open GitHub pull requests by whose move it is, with /prs (read-only)",
   "types": "./types/index.d.ts",
   "userConfig": {
